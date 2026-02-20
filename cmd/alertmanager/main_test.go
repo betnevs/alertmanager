@@ -14,7 +14,11 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-kit/kit/log"
@@ -163,4 +167,51 @@ func TestExternalURL(t *testing.T) {
 			require.Equal(t, tc.expURL, u.String())
 		})
 	}
+}
+
+func TestWithHTTPLogging(t *testing.T) {
+	var logs bytes.Buffer
+	logger := log.NewLogfmtLogger(&logs)
+	handler := withHTTPLogging(logger, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte("created"))
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/api/v2/alerts?source=test", nil)
+	req.RemoteAddr = "10.1.2.3:4567"
+	req.Header.Set("User-Agent", "alertmanager-test")
+	rw := httptest.NewRecorder()
+
+	handler.ServeHTTP(rw, req)
+
+	require.Equal(t, http.StatusCreated, rw.Code)
+	require.Equal(t, "created", rw.Body.String())
+
+	line := logs.String()
+	require.Contains(t, line, "msg=\"handled HTTP request\"")
+	require.Contains(t, line, "method=POST")
+	require.Contains(t, line, "path=\"/api/v2/alerts?source=test\"")
+	require.Contains(t, line, "status=201")
+	require.Contains(t, line, "bytes=7")
+	require.Contains(t, line, "remote_addr=10.1.2.3:4567")
+	require.Contains(t, line, "user_agent=alertmanager-test")
+	require.True(t, strings.Contains(line, "duration="))
+}
+
+func TestWithHTTPLoggingDefaultsStatusCode(t *testing.T) {
+	var logs bytes.Buffer
+	logger := log.NewLogfmtLogger(&logs)
+	handler := withHTTPLogging(logger, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/-/healthy", nil)
+	rw := httptest.NewRecorder()
+
+	handler.ServeHTTP(rw, req)
+
+	require.Equal(t, http.StatusOK, rw.Code)
+	require.Equal(t, "ok", rw.Body.String())
+	require.Contains(t, logs.String(), "status=200")
+	require.Contains(t, logs.String(), "bytes=2")
 }

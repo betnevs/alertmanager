@@ -14,6 +14,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"net"
@@ -120,6 +121,152 @@ func instrumentHandler(handlerName string, handler http.HandlerFunc) http.Handle
 	)
 }
 
+type loggingResponseWriter struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func newLoggingResponseWriter(w http.ResponseWriter) *loggingResponseWriter {
+	return &loggingResponseWriter{
+		ResponseWriter: w,
+		status:         http.StatusOK,
+	}
+}
+
+func (rw *loggingResponseWriter) WriteHeader(statusCode int) {
+	rw.status = statusCode
+	rw.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (rw *loggingResponseWriter) Write(b []byte) (int, error) {
+	n, err := rw.ResponseWriter.Write(b)
+	rw.bytes += n
+	return n, err
+}
+
+type loggingResponseWriterFlusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterFlusher) Flush() {
+	rw.ResponseWriter.(http.Flusher).Flush()
+}
+
+type loggingResponseWriterHijacker struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return rw.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+type loggingResponseWriterPusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterPusher) Push(target string, opts *http.PushOptions) error {
+	return rw.ResponseWriter.(http.Pusher).Push(target, opts)
+}
+
+type loggingResponseWriterFlusherHijacker struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterFlusherHijacker) Flush() {
+	rw.ResponseWriter.(http.Flusher).Flush()
+}
+
+func (rw loggingResponseWriterFlusherHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return rw.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+type loggingResponseWriterFlusherPusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterFlusherPusher) Flush() {
+	rw.ResponseWriter.(http.Flusher).Flush()
+}
+
+func (rw loggingResponseWriterFlusherPusher) Push(target string, opts *http.PushOptions) error {
+	return rw.ResponseWriter.(http.Pusher).Push(target, opts)
+}
+
+type loggingResponseWriterHijackerPusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterHijackerPusher) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return rw.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+func (rw loggingResponseWriterHijackerPusher) Push(target string, opts *http.PushOptions) error {
+	return rw.ResponseWriter.(http.Pusher).Push(target, opts)
+}
+
+type loggingResponseWriterFlusherHijackerPusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterFlusherHijackerPusher) Flush() {
+	rw.ResponseWriter.(http.Flusher).Flush()
+}
+
+func (rw loggingResponseWriterFlusherHijackerPusher) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return rw.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+func (rw loggingResponseWriterFlusherHijackerPusher) Push(target string, opts *http.PushOptions) error {
+	return rw.ResponseWriter.(http.Pusher).Push(target, opts)
+}
+
+func wrapLoggingResponseWriter(w http.ResponseWriter) (*loggingResponseWriter, http.ResponseWriter) {
+	rw := newLoggingResponseWriter(w)
+	_, hasFlusher := w.(http.Flusher)
+	_, hasHijacker := w.(http.Hijacker)
+	_, hasPusher := w.(http.Pusher)
+
+	switch {
+	case hasFlusher && hasHijacker && hasPusher:
+		return rw, loggingResponseWriterFlusherHijackerPusher{rw}
+	case hasFlusher && hasHijacker:
+		return rw, loggingResponseWriterFlusherHijacker{rw}
+	case hasFlusher && hasPusher:
+		return rw, loggingResponseWriterFlusherPusher{rw}
+	case hasHijacker && hasPusher:
+		return rw, loggingResponseWriterHijackerPusher{rw}
+	case hasFlusher:
+		return rw, loggingResponseWriterFlusher{rw}
+	case hasHijacker:
+		return rw, loggingResponseWriterHijacker{rw}
+	case hasPusher:
+		return rw, loggingResponseWriterPusher{rw}
+	default:
+		return rw, rw
+	}
+}
+
+func withHTTPLogging(logger log.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		start := time.Now()
+		rw, wrapped := wrapLoggingResponseWriter(w)
+
+		next.ServeHTTP(wrapped, req)
+
+		level.Info(logger).Log(
+			"msg", "handled HTTP request",
+			"method", req.Method,
+			"path", req.URL.RequestURI(),
+			"status", rw.status,
+			"bytes", rw.bytes,
+			"duration", time.Since(start),
+			"remote_addr", req.RemoteAddr,
+			"user_agent", req.UserAgent(),
+		)
+	})
+}
+
 const defaultClusterAddr = "0.0.0.0:9094"
 
 // buildReceiverIntegrations builds a list of integration notifiers off of a
@@ -189,6 +336,7 @@ func run() int {
 		listenAddress  = kingpin.Flag("web.listen-address", "Address to listen on for the web interface and API.").Default(":9093").String()
 		getConcurrency = kingpin.Flag("web.get-concurrency", "Maximum number of GET requests processed concurrently. If negative or zero, the limit is GOMAXPROC or 8, whichever is larger.").Default("0").Int()
 		httpTimeout    = kingpin.Flag("web.timeout", "Timeout for HTTP requests. If negative or zero, no timeout is set.").Default("0").Duration()
+		logRequests    = kingpin.Flag("web.log-requests", "Log each HTTP request with status code and request duration.").Default("false").Bool()
 
 		clusterBindAddr = kingpin.Flag("cluster.listen-address", "Listen address for cluster. Set to empty string to disable HA mode.").
 				Default(defaultClusterAddr).String()
@@ -477,8 +625,13 @@ func run() int {
 	ui.Register(router, webReload, logger)
 
 	mux := api.Register(router, *routePrefix)
+	handler := http.Handler(mux)
+	if *logRequests {
+		level.Info(logger).Log("msg", "HTTP request logging is enabled")
+		handler = withHTTPLogging(log.With(logger, "component", "http"), handler)
+	}
 
-	srv := http.Server{Addr: *listenAddress, Handler: mux}
+	srv := http.Server{Addr: *listenAddress, Handler: handler}
 	srvc := make(chan struct{})
 
 	go func() {
