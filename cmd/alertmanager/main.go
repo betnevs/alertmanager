@@ -145,33 +145,114 @@ func (rw *loggingResponseWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func (rw *loggingResponseWriter) Flush() {
-	if f, ok := rw.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+type loggingResponseWriterFlusher struct {
+	*loggingResponseWriter
 }
 
-func (rw *loggingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	h, ok := rw.ResponseWriter.(http.Hijacker)
-	if !ok {
-		return nil, nil, errors.New("response writer does not support hijacking")
-	}
-	return h.Hijack()
+func (rw loggingResponseWriterFlusher) Flush() {
+	rw.ResponseWriter.(http.Flusher).Flush()
 }
 
-func (rw *loggingResponseWriter) Push(target string, opts *http.PushOptions) error {
-	if p, ok := rw.ResponseWriter.(http.Pusher); ok {
-		return p.Push(target, opts)
+type loggingResponseWriterHijacker struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return rw.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+type loggingResponseWriterPusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterPusher) Push(target string, opts *http.PushOptions) error {
+	return rw.ResponseWriter.(http.Pusher).Push(target, opts)
+}
+
+type loggingResponseWriterFlusherHijacker struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterFlusherHijacker) Flush() {
+	rw.ResponseWriter.(http.Flusher).Flush()
+}
+
+func (rw loggingResponseWriterFlusherHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return rw.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+type loggingResponseWriterFlusherPusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterFlusherPusher) Flush() {
+	rw.ResponseWriter.(http.Flusher).Flush()
+}
+
+func (rw loggingResponseWriterFlusherPusher) Push(target string, opts *http.PushOptions) error {
+	return rw.ResponseWriter.(http.Pusher).Push(target, opts)
+}
+
+type loggingResponseWriterHijackerPusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterHijackerPusher) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return rw.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+func (rw loggingResponseWriterHijackerPusher) Push(target string, opts *http.PushOptions) error {
+	return rw.ResponseWriter.(http.Pusher).Push(target, opts)
+}
+
+type loggingResponseWriterFlusherHijackerPusher struct {
+	*loggingResponseWriter
+}
+
+func (rw loggingResponseWriterFlusherHijackerPusher) Flush() {
+	rw.ResponseWriter.(http.Flusher).Flush()
+}
+
+func (rw loggingResponseWriterFlusherHijackerPusher) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return rw.ResponseWriter.(http.Hijacker).Hijack()
+}
+
+func (rw loggingResponseWriterFlusherHijackerPusher) Push(target string, opts *http.PushOptions) error {
+	return rw.ResponseWriter.(http.Pusher).Push(target, opts)
+}
+
+func wrapLoggingResponseWriter(w http.ResponseWriter) (*loggingResponseWriter, http.ResponseWriter) {
+	rw := newLoggingResponseWriter(w)
+	_, hasFlusher := w.(http.Flusher)
+	_, hasHijacker := w.(http.Hijacker)
+	_, hasPusher := w.(http.Pusher)
+
+	switch {
+	case hasFlusher && hasHijacker && hasPusher:
+		return rw, loggingResponseWriterFlusherHijackerPusher{rw}
+	case hasFlusher && hasHijacker:
+		return rw, loggingResponseWriterFlusherHijacker{rw}
+	case hasFlusher && hasPusher:
+		return rw, loggingResponseWriterFlusherPusher{rw}
+	case hasHijacker && hasPusher:
+		return rw, loggingResponseWriterHijackerPusher{rw}
+	case hasFlusher:
+		return rw, loggingResponseWriterFlusher{rw}
+	case hasHijacker:
+		return rw, loggingResponseWriterHijacker{rw}
+	case hasPusher:
+		return rw, loggingResponseWriterPusher{rw}
+	default:
+		return rw, rw
 	}
-	return http.ErrNotSupported
 }
 
 func withHTTPLogging(logger log.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		start := time.Now()
-		rw := newLoggingResponseWriter(w)
+		rw, wrapped := wrapLoggingResponseWriter(w)
 
-		next.ServeHTTP(rw, req)
+		next.ServeHTTP(wrapped, req)
 
 		level.Info(logger).Log(
 			"msg", "handled HTTP request",
